@@ -1,14 +1,16 @@
 {
-  "hooks": [
-    {
-      "event": "preToolUse",
+  "hooks": {
+    "preToolUse": [
+      {
       "match": "shell",
       "bash": "if echo \"$COPILOT_TOOL_INPUT\" | grep -qE '(rm -rf|git push --force|\\.env)'; then echo 'Blocked: dangerous or secret-adjacent command' >&2; exit 1; fi"
-    },
-    {
-      "event": "postToolUse",
+      }
+    ],
+    "postToolUse": [
+      {
       "match": "edit",
       "bash": "git diff --cached --name-only | xargs -r grep -lE '(api[_-]?key|secret|password)\\s*=' && echo 'Potential secret committed — review before proceeding' >&2 || true"
-    }
-  ]
+      }
+    ]
+  }
 }
