@@ -1,4 +1,5 @@
 import { Database } from 'node-sqlite3-wasm';
+import { openWalDatabase } from './sqliteStore';
 
 export type RunStatus =
   | 'in_progress'
@@ -19,17 +20,16 @@ export class RunStateStore {
   private readonly db: Database;
 
   constructor(filePath: string) {
-    this.db = new Database(filePath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS runs (
+    this.db = openWalDatabase(
+      filePath,
+      `CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL,
         data TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
-      );
-    `);
+      );`,
+    );
   }
 
   createRun(id: string, status: RunStatus, data: Record<string, unknown> = {}): RunRecord {

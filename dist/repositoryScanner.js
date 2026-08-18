@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RepositoryScanner = exports.RepositoryScanError = void 0;
+const retry_1 = require("./retry");
 class RepositoryScanError extends Error {
     kind;
     constructor(message, kind) {
@@ -10,11 +11,6 @@ class RepositoryScanError extends Error {
     }
 }
 exports.RepositoryScanError = RepositoryScanError;
-const DEFAULT_RETRY = {
-    maxAttempts: 3,
-    baseDelayMs: 100,
-    sleepFn: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-};
 // Fetches full repo contents for a branch (main by default) via GitHubClient.
 // Transient errors (5xx/429) are retried with backoff; permanent errors
 // (401/404) fail fast as a distinct, non-retried RepositoryScanError.
@@ -23,7 +19,7 @@ class RepositoryScanner {
     retry;
     constructor(client, retryOptions = {}) {
         this.client = client;
-        this.retry = { ...DEFAULT_RETRY, ...retryOptions };
+        this.retry = (0, retry_1.resolveRetryOptions)(retryOptions);
     }
     async scanRepository(owner, repo, ref = 'main') {
         return this.scanPath(owner, repo, '', ref);
@@ -50,30 +46,31 @@ class RepositoryScanner {
         };
     }
     async getContentWithRetry(owner, repo, path, ref) {
-        let attempt = 0;
-        for (;;) {
-            attempt++;
-            try {
-                return await this.client.getRepositoryContents(owner, repo, path, ref);
+        return (0, retry_1.withRetry)(() => this.client.getRepositoryContents(owner, repo, path, ref), this.retry, (error, attempt, maxAttempts) => {
+            const status = getStatus(error);
+            if (status === 401) {
+                return {
+                    action: 'throw',
+                    error: new RepositoryScanError(`Authentication failed while scanning "${path || '/'}"`, 'auth_error'),
+                };
             }
-            catch (error) {
-                const status = getStatus(error);
-                if (status === 401) {
-                    throw new RepositoryScanError(`Authentication failed while scanning "${path || '/'}"`, 'auth_error');
-                }
-                if (status === 404) {
-                    throw new RepositoryScanError(`Repository or path not found: "${path || '/'}"`, 'not_found');
-                }
-                if (isTransient(status)) {
-                    if (attempt < this.retry.maxAttempts) {
-                        await this.retry.sleepFn(this.retry.baseDelayMs * 2 ** (attempt - 1));
-                        continue;
-                    }
-                    throw new RepositoryScanError(`Transient error persisted after ${attempt} attempts scanning "${path || '/'}"`, 'transient_exhausted');
-                }
-                throw error;
+            if (status === 404) {
+                return {
+                    action: 'throw',
+                    error: new RepositoryScanError(`Repository or path not found: "${path || '/'}"`, 'not_found'),
+                };
             }
-        }
+            if (isTransient(status)) {
+                if (attempt < maxAttempts) {
+                    return { action: 'retry' };
+                }
+                return {
+                    action: 'throw',
+                    error: new RepositoryScanError(`Transient error persisted after ${attempt} attempts scanning "${path || '/'}"`, 'transient_exhausted'),
+                };
+            }
+            return { action: 'rethrow' };
+        });
     }
 }
 exports.RepositoryScanner = RepositoryScanner;
