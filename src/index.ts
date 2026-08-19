@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import * as fs from 'fs';
 import * as dotenv from 'dotenv';
 
 import { AppConfig, loadConfig } from './config';
@@ -27,6 +28,7 @@ export interface PipelineRunResult {
   runId: string;
   reviewPr?: { url: string; number: number };
   integrityFailed: boolean;
+  templateStructureChanged?: boolean;
 }
 
 export interface PipelineDependencies {
@@ -34,6 +36,27 @@ export interface PipelineDependencies {
   confluenceClient: Pick<ConfluenceClient, 'getPage' | 'updatePage'>;
   runStateStore: RunStateStore;
   factHistoryStore: FactHistoryStore;
+}
+
+// Advisory file lock — prevents two concurrent pipeline instances from writing
+// to the same SQLite stores simultaneously (architecture.md F-04).
+export function acquireProcessLock(lockPath: string): void {
+  try {
+    const fd = fs.openSync(lockPath, 'wx');
+    fs.closeSync(fd);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(
+        `Another pipeline instance is already running (lock file: ${lockPath}). ` +
+        'Remove the lock file if this is incorrect.',
+      );
+    }
+    throw err;
+  }
+}
+
+export function releaseProcessLock(lockPath: string): void {
+  try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
 }
 
 // Constructs the real, network-backed clients and stores from config.
@@ -77,6 +100,25 @@ export async function runPipeline(
 
   const templateIngestion = new TemplateIngestionService(confluenceClient);
   const sections = await templateIngestion.ingestTemplate(config.templatePageId);
+  const currentSectionIds = sections.map((s) => s.id);
+
+  // Detect template structure changes vs the last successful run (F-05).
+  const lastCompleted = runStateStore.getLastCompletedRun();
+  const previousSectionIds = lastCompleted?.data.templateSectionIds as string[] | undefined;
+  const templateStructureChanged =
+    previousSectionIds !== undefined &&
+    (previousSectionIds.length !== currentSectionIds.length ||
+      previousSectionIds.some((id, i) => id !== currentSectionIds[i]));
+
+  if (templateStructureChanged) {
+    orchestrator.transition(runId, 'pending_review', {
+      templateSectionIds: currentSectionIds,
+      previousSectionIds,
+      templateStructureChanged: true,
+    });
+    return { runId, templateStructureChanged: true, integrityFailed: false };
+  }
+
   const mergedSections = new SectionMerger().merge(sections, factsBySection);
 
   const integrityResult = new PublishIntegrityChecker().check(mergedSections, factsBySection);
@@ -91,7 +133,7 @@ export async function runPipeline(
     return { runId, integrityFailed: true };
   }
 
-  orchestrator.transition(runId, 'pending_review', { mergedSections, factsBySection });
+  orchestrator.transition(runId, 'pending_review', { mergedSections, factsBySection, templateSectionIds: currentSectionIds });
 
   const reviewGate = new HumanReviewGate(githubClient);
   const reviewPr = await reviewGate.openReviewPr(
@@ -109,10 +151,17 @@ export async function runPipeline(
 async function main(): Promise<void> {
   dotenv.config();
   const config = loadConfig();
+  const lockPath = config.dbPath + '.lock';
+  acquireProcessLock(lockPath);
   const deps = buildPipelineDependencies(config);
 
   try {
     const result = await runPipeline(config, deps);
+
+    if (result.templateStructureChanged) {
+      console.log(`Run ${result.runId}: Confluence template sections changed. Run paused for human review before proceeding.`);
+      return;
+    }
 
     if (result.integrityFailed) {
       console.error(`Run ${result.runId} blocked by failed integrity check; see Notifier output above.`);
@@ -123,6 +172,7 @@ async function main(): Promise<void> {
     console.log(`Run ${result.runId}: opened review PR ${result.reviewPr?.url}`);
     console.log('Publishing to Confluence will resume once that PR is merged.');
   } finally {
+    releaseProcessLock(lockPath);
     deps.runStateStore.close();
     deps.factHistoryStore.close();
   }

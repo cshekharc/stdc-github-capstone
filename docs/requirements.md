@@ -16,8 +16,12 @@ for this scope).
 ### FR-01: Template Ingestion
 - The tool ingests a Confluence page via the Confluence REST API, which
   defines the target documentation's structure/sections.
-- A run is triggered manually (no scheduled or webhook trigger for this
-  scope).
+- A run may be triggered by any of the following mechanisms:
+  - **Scheduled**: a cron expression evaluated by the in-process scheduler
+    (`node-cron`).
+  - **Webhook**: an inbound HTTP event verified via HMAC-SHA256 signature.
+  - Both trigger paths invoke the same Pipeline Orchestrator entry point;
+    the implementation is neutral to trigger source.
 
 ### FR-02: Repository Scanning
 - The tool scans the full contents of the target GitHub repo via the GitHub
@@ -57,8 +61,14 @@ for this scope).
 - Generated documentation output must clearly indicate any fact recorded as
   "Not Found" so reviewers can identify unverifiable claims.
 
+### NFR-04: Failure Notification
+- The tool must alert operators on any unattended-run failure (scan error,
+  auth error, rate-limit exhaustion, integrity-check failure).
+- Default delivery channel: console/stderr (sufficient for local and CI use).
+- Production deployments must replace the default with a durable channel
+  (email, Slack, PagerDuty, or equivalent) by injecting a concrete
+  `NotificationChannel` implementation.
+
 ## Open Items / Not Found
-- Scheduled/webhook triggering: explicitly out of scope for this iteration
-  (manual trigger only).
 - Handling of merge conflicts between manual Confluence edits and tool
   updates to the same section: Not Found — not specified in this story.

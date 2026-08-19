@@ -14,7 +14,16 @@ export class LLMFactExtractor {
     if (files.length === 0) {
       return [];
     }
-    const response = await this.llmClient.complete(buildPrompt(files));
+    // On LLM API error (rate limit, outage, auth) degrade to no LLM facts rather
+    // than aborting the run. Fact Validator will then mark any LLM-only facts as
+    // Not Found, making the degradation visible to the human reviewer (Option A,
+    // per architecture.md).
+    let response: string;
+    try {
+      response = await this.llmClient.complete(buildPrompt(files));
+    } catch {
+      return [];
+    }
     return parseResponse(response);
   }
 }

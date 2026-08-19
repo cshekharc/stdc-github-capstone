@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { getAppName, runPipeline, PipelineDependencies } from '../src/index';
+import { getAppName, runPipeline, acquireProcessLock, releaseProcessLock, PipelineDependencies } from '../src/index';
 import { AppConfig } from '../src/config';
 import { RunStateStore } from '../src/runStateStore';
 import { FactHistoryStore } from '../src/factHistoryStore';
@@ -10,6 +10,38 @@ import { FactHistoryStore } from '../src/factHistoryStore';
 describe('project scaffolding', () => {
   it('compiles and runs a TypeScript module under Jest', () => {
     expect(getAppName()).toBe('sdlc-github-copilot');
+  });
+});
+
+describe('acquireProcessLock / releaseProcessLock', () => {
+  let lockPath: string;
+
+  beforeEach(() => {
+    lockPath = path.join(os.tmpdir(), `test-lock-${Date.now()}-${Math.random()}.lock`);
+  });
+
+  afterEach(() => {
+    releaseProcessLock(lockPath);
+  });
+
+  it('creates the lock file on first acquire', () => {
+    acquireProcessLock(lockPath);
+    expect(fs.existsSync(lockPath)).toBe(true);
+  });
+
+  it('throws when the lock file already exists', () => {
+    acquireProcessLock(lockPath);
+    expect(() => acquireProcessLock(lockPath)).toThrow('Another pipeline instance is already running');
+  });
+
+  it('removes the lock file on release', () => {
+    acquireProcessLock(lockPath);
+    releaseProcessLock(lockPath);
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it('does not throw on release when lock file does not exist', () => {
+    expect(() => releaseProcessLock(lockPath)).not.toThrow();
   });
 });
 
@@ -79,6 +111,19 @@ describe('runPipeline', () => {
         if (fs.existsSync(file)) fs.unlinkSync(file);
       }
     }
+  });
+
+  it('pauses at pending_review when Confluence template sections changed since last completed run', async () => {
+    // Seed a completed run whose template section IDs differ from the fake template
+    runStateStore.createRun('old-run', 'in_progress');
+    runStateStore.updateRunStatus('old-run', 'completed', { templateSectionIds: ['old-section'] });
+
+    const result = await runPipeline(config, deps);
+
+    expect(result.templateStructureChanged).toBe(true);
+    expect(result.integrityFailed).toBe(false);
+    expect(result.reviewPr).toBeUndefined();
+    expect(runStateStore.getRun(result.runId)?.status).toBe('pending_review');
   });
 
   it('scans the repo, validates facts, and opens a review PR (fakes substituting for live GitHub/Confluence)', async () => {

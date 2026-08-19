@@ -45,6 +45,14 @@ describe('LLMFactExtractor', () => {
     await expect(extractor.extractDependencyFacts(files)).resolves.toEqual([]);
   });
 
+  it('returns an empty array when the LLM API throws (graceful degradation)', async () => {
+    const files: ScannedFile[] = [{ path: 'setup.py', content: 'x' }];
+    const client: LLMClient = { complete: jest.fn().mockRejectedValue(new Error('LLM API unavailable')) };
+    const extractor = new LLMFactExtractor(client);
+
+    await expect(extractor.extractDependencyFacts(files)).resolves.toEqual([]);
+  });
+
   it('filters individual entries missing required fields', async () => {
     const files: ScannedFile[] = [{ path: 'setup.py', content: 'x' }];
     const client = makeClient(

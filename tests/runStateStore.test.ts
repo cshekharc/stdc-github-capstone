@@ -60,6 +60,22 @@ describe('RunStateStore', () => {
     expect(pending.map((r) => r.id).sort()).toEqual(['run-a', 'run-c']);
   });
 
+  it('getLastCompletedRun returns undefined when no completed runs exist', () => {
+    store.createRun('run-a', 'in_progress');
+    expect(store.getLastCompletedRun()).toBeUndefined();
+  });
+
+  it('getLastCompletedRun returns the most recently updated completed run', () => {
+    store.createRun('run-old', 'in_progress');
+    store.updateRunStatus('run-old', 'completed', { templateSectionIds: ['overview'] });
+    store.createRun('run-new', 'in_progress');
+    store.updateRunStatus('run-new', 'completed', { templateSectionIds: ['overview', 'deps'] });
+
+    const last = store.getLastCompletedRun();
+    expect(last?.id).toBe('run-new');
+    expect(last?.data.templateSectionIds).toEqual(['overview', 'deps']);
+  });
+
   it('persists data durably across store instances (same file)', () => {
     store.createRun('run-durable', 'pending_review', { note: 'survive restart' });
     store.close();

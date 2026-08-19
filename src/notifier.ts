@@ -15,8 +15,9 @@ export interface NotificationChannel {
   send(message: NotificationMessage): Promise<void>;
 }
 
-// NOTE: delivery channel (email/Slack/PagerDuty) is undecided (architecture.md
-// Open Items); defaults to logging until that decision is made.
+// Default channel: writes to stderr (NFR-04). Replace with a concrete channel
+// (Slack, PagerDuty, email) before production deployment by injecting a custom
+// NotificationChannel into Notifier.
 export class ConsoleNotificationChannel implements NotificationChannel {
   async send(message: NotificationMessage): Promise<void> {
     const runSuffix = message.runId ? ` (run ${message.runId})` : '';
