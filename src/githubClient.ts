@@ -11,11 +11,23 @@ interface GetContentParams {
   ref: string;
 }
 
+interface CreatePullRequestParams {
+  owner: string;
+  repo: string;
+  title: string;
+  head: string;
+  base: string;
+  body: string;
+}
+
 // Minimal surface this client needs; avoids depending on @octokit/rest's own
 // types directly since it's ESM-only and this project targets CommonJS.
 export interface GitHubApiClient {
   repos: {
     getContent(params: GetContentParams): Promise<{ data: unknown }>;
+  };
+  pulls: {
+    create(params: CreatePullRequestParams): Promise<{ data: { html_url: string; number: number } }>;
   };
 }
 
@@ -45,6 +57,12 @@ export class GitHubClient {
     const octokit = await this.octokitPromise;
     const response = await octokit.repos.getContent({ owner, repo, path, ref });
     return response.data as RepoContentEntry | RepoContentEntry[];
+  }
+
+  async createPullRequest(params: CreatePullRequestParams): Promise<{ url: string; number: number }> {
+    const octokit = await this.octokitPromise;
+    const response = await octokit.pulls.create(params);
+    return { url: response.data.html_url, number: response.data.number };
   }
 }
 

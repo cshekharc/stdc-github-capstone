@@ -22,6 +22,7 @@ describe('GitHubClient', () => {
           data: [{ path: 'package.json', type: 'file' }],
         }),
       },
+      pulls: { create: jest.fn() },
     };
     const client = new GitHubClient('gh-token-123', () => fakeOctokit);
 
@@ -41,9 +42,41 @@ describe('GitHubClient', () => {
       repos: {
         getContent: jest.fn().mockRejectedValue(new Error('Not Found')),
       },
+      pulls: { create: jest.fn() },
     };
     const client = new GitHubClient('gh-token-123', () => fakeOctokit);
 
     await expect(client.getRepositoryContents('acme', 'missing-repo')).rejects.toThrow('Not Found');
+  });
+
+  it('creates a pull request via the underlying API call', async () => {
+    const fakeOctokit = {
+      repos: { getContent: jest.fn() },
+      pulls: {
+        create: jest.fn().mockResolvedValue({
+          data: { html_url: 'https://github.com/acme/widgets/pull/1', number: 1 },
+        }),
+      },
+    };
+    const client = new GitHubClient('gh-token-123', () => fakeOctokit);
+
+    const result = await client.createPullRequest({
+      owner: 'acme',
+      repo: 'widgets',
+      title: 'Doc sync review',
+      head: 'doc-sync/run-1',
+      base: 'main',
+      body: 'draft',
+    });
+
+    expect(fakeOctokit.pulls.create).toHaveBeenCalledWith({
+      owner: 'acme',
+      repo: 'widgets',
+      title: 'Doc sync review',
+      head: 'doc-sync/run-1',
+      base: 'main',
+      body: 'draft',
+    });
+    expect(result).toEqual({ url: 'https://github.com/acme/widgets/pull/1', number: 1 });
   });
 });

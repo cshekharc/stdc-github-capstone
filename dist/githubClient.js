@@ -16,6 +16,11 @@ class GitHubClient {
         const response = await octokit.repos.getContent({ owner, repo, path, ref });
         return response.data;
     }
+    async createPullRequest(params) {
+        const octokit = await this.octokitPromise;
+        const response = await octokit.pulls.create(params);
+        return { url: response.data.html_url, number: response.data.number };
+    }
 }
 exports.GitHubClient = GitHubClient;
 // Loaded dynamically because @octokit/rest ships ESM-only and this project
