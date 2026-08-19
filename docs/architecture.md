@@ -2,11 +2,6 @@
 
 Based on [docs/requirements.md](./requirements.md).
 
-> **Assumption note (per this request):** trigger is scheduled/webhook, which
-> updates FR-01 in requirements.md (currently "manual only"). Flagging for
-> requirements.md correction — this doc proceeds on the scheduled/webhook
-> assumption as instructed.
-
 ## Component Diagram
 
 ```mermaid
@@ -129,19 +124,19 @@ flowchart TD
 | Component | Responsibility |
 |---|---|
 | Scheduler / Webhook Receiver | Start a pipeline run on a schedule or inbound event. |
-| Pipeline Orchestrator | Sequence the stages; track run state; resume after PR-merge approval; route failures to Notifier. |
+| Pipeline Orchestrator | Sequence the stages; track run state; resume after PR-merge approval; route failures to Notifier. Acquires an advisory file lock at startup (`dbPath + '.lock'`) to prevent two concurrent instances from corrupting the shared SQLite stores; releases the lock unconditionally on exit. |
 | Run State Store | Durably persist run state (WAL-mode SQLite), drafts, and approval status across the async review pause; on process restart, Orchestrator reloads any in-flight/`pending_review` runs rather than losing them. |
 | Fact History Store | Persist the last successfully published fact set per section, enabling regression detection on the next run. |
-| Template Ingestion Service | Fetch and parse the Confluence template page structure. |
+| Template Ingestion Service | Fetch and parse the Confluence template page structure. Compares the ingested section IDs against the previous completed run's snapshot (stored in Run State Store); if sections are added or removed the run pauses at `pending_review` so a human can verify section mapping before proceeding. |
 | Repository Scanner | Fetch full `main` branch contents via GitHub REST API; on transient errors (5xx, secondary rate limit) retry with backoff, on permanent errors (401, 404) fail the run immediately and notify — never publish from an incomplete scan. |
 | Static Analyzer | Parse dependency manifests for dependency versions. |
-| LLM Fact Extractor | Extract facts from code context via LLM reading. |
+| LLM Fact Extractor | Extract facts from code context via LLM reading. On LLM API error (rate limit, outage, auth failure) degrade gracefully to an empty result set rather than aborting the run — Fact Validator then marks any LLM-only facts as "Not Found", making the degradation visible to the reviewer (Option A). |
 | Fact Validator | Reconcile static + LLM output against Fact History Store; flag unverifiable facts as "Not Found" and stale-but-previously-verified facts as "regression". |
-| Human Review Gate | Open a GitHub PR with the labeled draft (additions/Not Found/regressions); pause the run until the PR is merged; merge = approval, triggering resume via webhook. |
+| Human Review Gate | Open a GitHub PR with the labeled draft (additions/Not Found/regressions) and a reviewer checklist for every regression; pause the run until the PR is merged; merge = approval, triggering resume via webhook. Retries PR creation on 429 rate-limit responses using the shared exponential-backoff retry utility. |
 | Section Merger | Map approved facts into template sections; compute section-level diff. |
 | Publish Integrity Checker | After merge, before publish: verify every claim in the final payload traces to a validated fact or an intact Not Found marker; abort and notify on mismatch. |
 | Confluence Publisher | Write only changed sections back via Confluence REST API (storage-format XHTML); retry with backoff on 429, fail run (not partial-apply) and notify on repeated failure or 401; record published facts to Fact History Store on success. |
-| Notifier | Alert operators on scan failure, auth error, rate-limit exhaustion, or integrity-check failure — required because scheduled/webhook runs are unattended. |
+| Notifier | Alert operators on scan failure, auth error, rate-limit exhaustion, or integrity-check failure — required because scheduled/webhook runs are unattended. Default delivery channel is console/stderr (NFR-04); production deployments must inject a durable channel (Slack, PagerDuty, email). |
 
 ## Technology Choices (with trade-offs)
 
@@ -235,9 +230,20 @@ flowchart TD
   distinct `auth_error` (not retried like a 429), fails the run, and alerts
   via Notifier. Rotating a token requires a process restart — an accepted
   operational trade-off given NFR-02's env-var requirement.
+  - **Runbook:** to rotate a token: (1) update the environment variable, (2)
+    restart the process — `resumeIncompleteRuns` will pick up any
+    `pending_review` run that was in flight when the old token expired.
+- **Webhook signing secret provisioning:** until the HMAC signing secret is
+  provisioned (impl-plan.md task 8), the webhook trigger path fails closed
+  (all inbound webhook events are rejected). Use the cron scheduler as the
+  primary trigger in the interim. Assign credential provisioning to a named
+  owner before enabling webhook-based triggering in production.
 
 ## Open Items / Not Found
-- Notifier's delivery channel (email, Slack, PagerDuty, etc.) is
-  **Not Found** in requirements — needs a decision before implementation.
-- Webhook event source (e.g., GitHub push event vs external cron service)
-  is **Not Found** — needs confirmation given the FR-01 conflict noted above.
+- Webhook event source (e.g., GitHub push event vs external cron service):
+  use the built-in `node-cron` scheduler until a specific inbound event
+  source is confirmed. Both paths are implemented behind the same Orchestrator
+  entry point.
+- Notifier production channel: console/stderr is the default (NFR-04).
+  A durable channel (Slack, PagerDuty, email) must be selected and injected
+  before production deployment.

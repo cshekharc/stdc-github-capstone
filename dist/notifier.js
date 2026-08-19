@@ -1,8 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Notifier = exports.ConsoleNotificationChannel = void 0;
-// NOTE: delivery channel (email/Slack/PagerDuty) is undecided (architecture.md
-// Open Items); defaults to logging until that decision is made.
+// Default channel: writes to stderr (NFR-04). Replace with a concrete channel
+// (Slack, PagerDuty, email) before production deployment by injecting a custom
+// NotificationChannel into Notifier.
 class ConsoleNotificationChannel {
     async send(message) {
         const runSuffix = message.runId ? ` (run ${message.runId})` : '';

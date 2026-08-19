@@ -1,22 +1,18 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RunStateStore = void 0;
-const node_sqlite3_wasm_1 = require("node-sqlite3-wasm");
+const sqliteStore_1 = require("./sqliteStore");
 // Durable, file-backed run state (WAL journal mode) per architecture.md.
 class RunStateStore {
     db;
     constructor(filePath) {
-        this.db = new node_sqlite3_wasm_1.Database(filePath);
-        this.db.exec('PRAGMA journal_mode = WAL;');
-        this.db.exec(`
-      CREATE TABLE IF NOT EXISTS runs (
+        this.db = (0, sqliteStore_1.openWalDatabase)(filePath, `CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL,
         data TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
-      );
-    `);
+      );`);
     }
     createRun(id, status, data = {}) {
         const now = new Date().toISOString();
@@ -45,6 +41,10 @@ class RunStateStore {
     listRunsByStatus(status) {
         const rows = this.db.all('SELECT * FROM runs WHERE status = ? ORDER BY created_at', [status]);
         return rows.map(rowToRunRecord);
+    }
+    getLastCompletedRun() {
+        const row = this.db.get('SELECT * FROM runs WHERE status = ? ORDER BY updated_at DESC LIMIT 1', ['completed']);
+        return row ? rowToRunRecord(row) : undefined;
     }
     close() {
         this.db.close();

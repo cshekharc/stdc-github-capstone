@@ -1,4 +1,5 @@
 import { ClassifiedFact } from './factValidator';
+import { withRetry, resolveRetryOptions, RetryOptions, RetryDecision } from './retry';
 
 export interface PullRequestCreator {
   createPullRequest(params: {
@@ -14,7 +15,14 @@ export interface PullRequestCreator {
 // Opens a GitHub PR with the classified draft, labeled into Additions / Not
 // Found / Regressions, for the human reviewer required before publish.
 export class HumanReviewGate {
-  constructor(private readonly prCreator: PullRequestCreator) {}
+  private readonly retry: Required<RetryOptions>;
+
+  constructor(
+    private readonly prCreator: PullRequestCreator,
+    retryOptions: RetryOptions = {},
+  ) {
+    this.retry = resolveRetryOptions(retryOptions);
+  }
 
   async openReviewPr(
     owner: string,
@@ -23,15 +31,33 @@ export class HumanReviewGate {
     facts: ClassifiedFact[],
     base = 'main',
   ): Promise<{ url: string; number: number }> {
-    return this.prCreator.createPullRequest({
-      owner,
-      repo,
-      title: `Doc sync review: run ${runId}`,
-      head: `doc-sync/${runId}`,
-      base,
-      body: formatDraft(facts),
-    });
+    return withRetry(
+      () => this.prCreator.createPullRequest({
+        owner,
+        repo,
+        title: `Doc sync review: run ${runId}`,
+        head: `doc-sync/${runId}`,
+        base,
+        body: formatDraft(facts),
+      }),
+      this.retry,
+      classifyPrError,
+    );
   }
+}
+
+function classifyPrError(error: unknown, attempt: number, maxAttempts: number): RetryDecision {
+  const status = (error as { status?: number }).status;
+  if (status === 429) {
+    if (attempt >= maxAttempts) {
+      return {
+        action: 'throw',
+        error: new Error(`Rate limit exhausted opening review PR after ${maxAttempts} attempts`),
+      };
+    }
+    return { action: 'retry' };
+  }
+  return { action: 'rethrow' };
 }
 
 export function formatDraft(facts: ClassifiedFact[]): string {
@@ -39,11 +65,17 @@ export function formatDraft(facts: ClassifiedFact[]): string {
   const notFound = facts.filter((f) => f.status === 'not_found');
   const regressions = facts.filter((f) => f.status === 'regression');
 
-  return [
+  const sections = [
     renderSection('Additions', additions),
     renderSection('Not Found', notFound),
     renderSection('Regressions', regressions),
-  ].join('\n');
+  ];
+
+  if (regressions.length > 0) {
+    sections.push(renderRegressionChecklist(regressions));
+  }
+
+  return sections.join('\n');
 }
 
 function renderSection(title: string, facts: ClassifiedFact[]): string {
@@ -52,4 +84,11 @@ function renderSection(title: string, facts: ClassifiedFact[]): string {
       ? '_None_\n'
       : facts.map((f) => `- \`${f.name}\`: ${f.version} (source: ${f.source})\n`).join('');
   return `### ${title}\n${body}`;
+}
+
+function renderRegressionChecklist(regressions: ClassifiedFact[]): string {
+  const items = regressions
+    .map((f) => `- [ ] \`${f.name}\`: decide — keep stale value / replace with Not Found / remove\n`)
+    .join('');
+  return `### Reviewer Checklist (Regressions)\n${items}`;
 }

@@ -1,4 +1,5 @@
 import { Database } from 'node-sqlite3-wasm';
+import { openWalDatabase } from './sqliteStore';
 
 export interface FactRecord {
   sectionId: string;
@@ -12,15 +13,14 @@ export class FactHistoryStore {
   private readonly db: Database;
 
   constructor(filePath: string) {
-    this.db = new Database(filePath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS fact_history (
+    this.db = openWalDatabase(
+      filePath,
+      `CREATE TABLE IF NOT EXISTS fact_history (
         section_id TEXT PRIMARY KEY,
         facts TEXT NOT NULL,
         published_at TEXT NOT NULL
-      );
-    `);
+      );`,
+    );
   }
 
   recordPublishedFacts(sectionId: string, facts: Record<string, unknown>): FactRecord {

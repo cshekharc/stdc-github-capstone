@@ -14,7 +14,8 @@ export declare class ConfluenceClient {
     private readonly baseUrl;
     private readonly token;
     private readonly fetchFn;
-    constructor(baseUrl: string, token: string, fetchFn?: typeof fetch);
+    private readonly email?;
+    constructor(baseUrl: string, token: string, fetchFn?: typeof fetch, email?: string | undefined);
     getPage(pageId: string): Promise<ConfluencePage>;
     updatePage(pageId: string, title: string, storageValue: string, newVersion: number): Promise<void>;
     private authHeaders;

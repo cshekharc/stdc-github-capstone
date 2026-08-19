@@ -1,4 +1,5 @@
 import { Database } from 'node-sqlite3-wasm';
+import { openWalDatabase } from './sqliteStore';
 
 export type RunStatus =
   | 'in_progress'
@@ -19,17 +20,16 @@ export class RunStateStore {
   private readonly db: Database;
 
   constructor(filePath: string) {
-    this.db = new Database(filePath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS runs (
+    this.db = openWalDatabase(
+      filePath,
+      `CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL,
         data TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
-      );
-    `);
+      );`,
+    );
   }
 
   createRun(id: string, status: RunStatus, data: Record<string, unknown> = {}): RunRecord {
@@ -66,6 +66,14 @@ export class RunStateStore {
   listRunsByStatus(status: RunStatus): RunRecord[] {
     const rows = this.db.all('SELECT * FROM runs WHERE status = ? ORDER BY created_at', [status]);
     return rows.map(rowToRunRecord);
+  }
+
+  getLastCompletedRun(): RunRecord | undefined {
+    const row = this.db.get(
+      'SELECT * FROM runs WHERE status = ? ORDER BY updated_at DESC LIMIT 1',
+      ['completed'],
+    );
+    return row ? rowToRunRecord(row) : undefined;
   }
 
   close(): void {

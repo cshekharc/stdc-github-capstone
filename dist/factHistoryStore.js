@@ -1,21 +1,17 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FactHistoryStore = void 0;
-const node_sqlite3_wasm_1 = require("node-sqlite3-wasm");
+const sqliteStore_1 = require("./sqliteStore");
 // Persists the last successfully published facts per section, enabling
 // regression detection (a previously-verified fact becoming unverifiable).
 class FactHistoryStore {
     db;
     constructor(filePath) {
-        this.db = new node_sqlite3_wasm_1.Database(filePath);
-        this.db.exec('PRAGMA journal_mode = WAL;');
-        this.db.exec(`
-      CREATE TABLE IF NOT EXISTS fact_history (
+        this.db = (0, sqliteStore_1.openWalDatabase)(filePath, `CREATE TABLE IF NOT EXISTS fact_history (
         section_id TEXT PRIMARY KEY,
         facts TEXT NOT NULL,
         published_at TEXT NOT NULL
-      );
-    `);
+      );`);
     }
     recordPublishedFacts(sectionId, facts) {
         const publishedAt = new Date().toISOString();
