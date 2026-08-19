@@ -67,7 +67,7 @@ export function releaseProcessLock(lockPath: string): void {
 export function buildPipelineDependencies(config: AppConfig): PipelineDependencies {
   return {
     githubClient: new GitHubClient(config.githubToken),
-    confluenceClient: new ConfluenceClient(config.confluenceBaseUrl, config.confluenceToken),
+    confluenceClient: new ConfluenceClient(config.confluenceBaseUrl, config.confluenceToken, undefined, config.confluenceEmail),
     runStateStore: new RunStateStore(config.dbPath),
     factHistoryStore: new FactHistoryStore(config.factHistoryPath),
   };

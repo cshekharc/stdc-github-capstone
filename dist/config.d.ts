@@ -1,6 +1,7 @@
 export interface AppConfig {
     githubToken: string;
     confluenceToken: string;
+    confluenceEmail?: string;
     confluenceBaseUrl: string;
     targetRepoOwner: string;
     targetRepoName: string;

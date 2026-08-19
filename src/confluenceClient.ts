@@ -21,6 +21,9 @@ export class ConfluenceClient {
     private readonly baseUrl: string,
     private readonly token: string,
     private readonly fetchFn: typeof fetch = fetch,
+    // Atlassian Cloud personal API tokens require Basic auth (email:token).
+    // Data Center/Server PATs use Bearer. Supply email for Cloud deployments.
+    private readonly email?: string,
   ) {
     if (!token) {
       throw new Error('Confluence API token is required to construct ConfluenceClient');
@@ -69,6 +72,10 @@ export class ConfluenceClient {
   }
 
   private authHeaders(): Record<string, string> {
+    if (this.email) {
+      const encoded = Buffer.from(`${this.email}:${this.token}`).toString('base64');
+      return { Authorization: `Basic ${encoded}` };
+    }
     return { Authorization: `Bearer ${this.token}` };
   }
 }

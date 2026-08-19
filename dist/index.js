@@ -79,7 +79,7 @@ function releaseProcessLock(lockPath) {
 function buildPipelineDependencies(config) {
     return {
         githubClient: new githubClient_1.GitHubClient(config.githubToken),
-        confluenceClient: new confluenceClient_1.ConfluenceClient(config.confluenceBaseUrl, config.confluenceToken),
+        confluenceClient: new confluenceClient_1.ConfluenceClient(config.confluenceBaseUrl, config.confluenceToken, undefined, config.confluenceEmail),
         runStateStore: new runStateStore_1.RunStateStore(config.dbPath),
         factHistoryStore: new factHistoryStore_1.FactHistoryStore(config.factHistoryPath),
     };

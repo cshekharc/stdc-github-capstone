@@ -26,6 +26,7 @@ function loadConfig(env = process.env) {
     return {
         githubToken: env.GH_TOKEN,
         confluenceToken: env.CONFLUENCE_TOKEN,
+        confluenceEmail: env.CONFLUENCE_EMAIL?.trim() || undefined,
         confluenceBaseUrl: env.CONFLUENCE_BASE_URL.trim().replace(/\/+$/, ''),
         targetRepoOwner: owner,
         targetRepoName: repo,

@@ -3,6 +3,7 @@
 export interface AppConfig {
   githubToken: string;
   confluenceToken: string;
+  confluenceEmail?: string;
   confluenceBaseUrl: string;
   targetRepoOwner: string;
   targetRepoName: string;
@@ -42,6 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     githubToken: env.GH_TOKEN as string,
     confluenceToken: env.CONFLUENCE_TOKEN as string,
+    confluenceEmail: env.CONFLUENCE_EMAIL?.trim() || undefined,
     confluenceBaseUrl: (env.CONFLUENCE_BASE_URL as string).trim().replace(/\/+$/, ''),
     targetRepoOwner: owner,
     targetRepoName: repo,
