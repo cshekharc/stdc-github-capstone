@@ -11,6 +11,7 @@ export interface PipelineRunResult {
         number: number;
     };
     integrityFailed: boolean;
+    templateStructureChanged?: boolean;
 }
 export interface PipelineDependencies {
     githubClient: Pick<GitHubClient, 'getRepositoryContents' | 'createPullRequest'>;
@@ -18,5 +19,8 @@ export interface PipelineDependencies {
     runStateStore: RunStateStore;
     factHistoryStore: FactHistoryStore;
 }
+export declare function acquireProcessLock(lockPath: string): void;
+export declare function releaseProcessLock(lockPath: string): void;
 export declare function buildPipelineDependencies(config: AppConfig): PipelineDependencies;
 export declare function runPipeline(config: AppConfig, deps?: PipelineDependencies): Promise<PipelineRunResult>;
+export declare function publishAfterApproval(runId: string, config: AppConfig, deps: PipelineDependencies): Promise<void>;

@@ -9,6 +9,8 @@ export interface AppConfig {
     targetPageId: string;
     dbPath: string;
     factHistoryPath: string;
+    webhookSecret?: string;
+    webhookPort: number;
 }
 export declare class ConfigError extends Error {
     constructor(missingVars: string[]);

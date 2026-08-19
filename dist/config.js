@@ -34,6 +34,8 @@ function loadConfig(env = process.env) {
         targetPageId: env.TARGET_PAGE_ID.trim(),
         dbPath: env.DB_PATH?.trim() || './data/runs.sqlite',
         factHistoryPath: env.FACT_HISTORY_PATH?.trim() || './data/fact-history.sqlite',
+        webhookSecret: env.WEBHOOK_SECRET?.trim() || undefined,
+        webhookPort: parseInt(env.WEBHOOK_PORT?.trim() || '3000', 10),
     };
 }
 // Accepts "owner/repo", a full GitHub URL, or either with a trailing ".git".

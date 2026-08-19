@@ -16,6 +16,10 @@ import { PublishIntegrityChecker } from './publishIntegrityChecker';
 import { HumanReviewGate } from './humanReviewGate';
 import { PipelineOrchestrator } from './orchestrator';
 import { Notifier } from './notifier';
+import { ConfluencePublisher, ConfluencePublishError } from './confluencePublisher';
+import { MergedSection } from './sectionMerger';
+import { WebhookServer } from './webhookServer';
+import { PrMergeResumeHandler } from './prMergeResumeHandler';
 
 // Confirms the TS/Jest toolchain is wired up correctly.
 export function getAppName(): string {
@@ -147,6 +151,57 @@ export async function runPipeline(
   return { runId, reviewPr, integrityFailed: false };
 }
 
+// Called when a doc-sync review PR is merged. Loads the stored mergedSections
+// and factsBySection from run state and publishes them to Confluence (task 18).
+export async function publishAfterApproval(
+  runId: string,
+  config: AppConfig,
+  deps: PipelineDependencies,
+): Promise<void> {
+  const { confluenceClient, runStateStore, factHistoryStore } = deps;
+  const notifier = new Notifier();
+  const orchestrator = new PipelineOrchestrator(runStateStore);
+
+  const run = runStateStore.getRun(runId);
+  if (!run) {
+    console.error(`[publishAfterApproval] run ${runId} not found in state store`);
+    return;
+  }
+
+  const mergedSections = run.data.mergedSections as MergedSection[] | undefined;
+  const factsBySection = run.data.factsBySection as Record<string, ClassifiedFact[]> | undefined;
+
+  if (!mergedSections || !factsBySection) {
+    await notifier.notify({
+      severity: 'error',
+      kind: 'integrity_check_failure',
+      reason: 'Run state missing mergedSections or factsBySection after PR merge',
+      runId,
+    });
+    orchestrator.transition(runId, 'failed');
+    return;
+  }
+
+  try {
+    const publisher = new ConfluencePublisher(confluenceClient, factHistoryStore);
+    await publisher.publish(config.targetPageId, mergedSections, factsBySection);
+    orchestrator.transition(runId, 'completed', { ...run.data, publishedAt: new Date().toISOString() });
+    console.log(`[publishAfterApproval] Run ${runId}: published to Confluence successfully`);
+  } catch (error) {
+    const kind =
+      error instanceof ConfluencePublishError && error.kind === 'auth_error'
+        ? 'auth_error'
+        : 'rate_limit_exhausted';
+    await notifier.notify({
+      severity: 'error',
+      kind,
+      reason: error instanceof Error ? error.message : String(error),
+      runId,
+    });
+    orchestrator.transition(runId, 'failed');
+  }
+}
+
 /* istanbul ignore next -- exercised via manual/CLI invocation, not unit tests */
 async function main(): Promise<void> {
   dotenv.config();
@@ -154,24 +209,59 @@ async function main(): Promise<void> {
   const lockPath = config.dbPath + '.lock';
   acquireProcessLock(lockPath);
   const deps = buildPipelineDependencies(config);
+  let webhookServer: WebhookServer | undefined;
 
   try {
     const result = await runPipeline(config, deps);
 
     if (result.templateStructureChanged) {
       console.log(`Run ${result.runId}: Confluence template sections changed. Run paused for human review before proceeding.`);
-      return;
-    }
-
-    if (result.integrityFailed) {
+    } else if (result.integrityFailed) {
       console.error(`Run ${result.runId} blocked by failed integrity check; see Notifier output above.`);
       process.exitCode = 1;
       return;
+    } else {
+      console.log(`Run ${result.runId}: opened review PR ${result.reviewPr?.url}`);
     }
 
-    console.log(`Run ${result.runId}: opened review PR ${result.reviewPr?.url}`);
-    console.log('Publishing to Confluence will resume once that PR is merged.');
-  } finally {
+    // Start webhook server to receive PR-merge events and trigger Confluence publish.
+    if (config.webhookSecret) {
+      const orchestrator = new PipelineOrchestrator(deps.runStateStore);
+      const resumeHandler = new PrMergeResumeHandler(orchestrator);
+      webhookServer = new WebhookServer(
+        config.webhookSecret,
+        resumeHandler,
+        (runId) => publishAfterApproval(runId, config, deps),
+      );
+      const port = await webhookServer.start(config.webhookPort);
+      console.log(`Webhook server listening on port ${port}. Merge the review PR to publish to Confluence.`);
+      // Keep process alive — the webhook server's open handle does this automatically.
+    } else {
+      console.log('Publishing to Confluence will resume once that PR is merged.');
+      console.log('(Set WEBHOOK_SECRET and WEBHOOK_PORT to enable automatic resume via webhook.)');
+    }
+  } catch (error) {
+    releaseProcessLock(lockPath);
+    deps.runStateStore.close();
+    deps.factHistoryStore.close();
+    throw error;
+  }
+
+  // Cleanup on graceful shutdown — lock and stores are closed when the server stops.
+  const shutdown = async (): Promise<void> => {
+    console.log('Shutting down...');
+    if (webhookServer) await webhookServer.stop();
+    releaseProcessLock(lockPath);
+    deps.runStateStore.close();
+    deps.factHistoryStore.close();
+    process.exit(0);
+  };
+
+  process.once('SIGINT', () => { void shutdown(); });
+  process.once('SIGTERM', () => { void shutdown(); });
+
+  // If no webhook server, release resources immediately and exit.
+  if (!webhookServer) {
     releaseProcessLock(lockPath);
     deps.runStateStore.close();
     deps.factHistoryStore.close();

@@ -1,4 +1,5 @@
 import { ClassifiedFact } from './factValidator';
+import { RetryOptions } from './retry';
 export interface PullRequestCreator {
     createPullRequest(params: {
         owner: string;
@@ -14,7 +15,8 @@ export interface PullRequestCreator {
 }
 export declare class HumanReviewGate {
     private readonly prCreator;
-    constructor(prCreator: PullRequestCreator);
+    private readonly retry;
+    constructor(prCreator: PullRequestCreator, retryOptions?: RetryOptions);
     openReviewPr(owner: string, repo: string, runId: string, facts: ClassifiedFact[], base?: string): Promise<{
         url: string;
         number: number;

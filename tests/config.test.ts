@@ -24,6 +24,8 @@ describe('loadConfig', () => {
       targetPageId: '222',
       dbPath: './data/runs.sqlite',
       factHistoryPath: './data/fact-history.sqlite',
+      webhookSecret: undefined,
+      webhookPort: 3000,
     });
   });
 
@@ -62,5 +64,26 @@ describe('loadConfig', () => {
     const config = loadConfig({ ...FULL_ENV, TARGET_BRANCH: 'develop', DB_PATH: './runs.db' });
     expect(config.targetBranch).toBe('develop');
     expect(config.dbPath).toBe('./runs.db');
+  });
+
+  it('reads WEBHOOK_SECRET when set and leaves undefined when absent', () => {
+    const withSecret = loadConfig({ ...FULL_ENV, WEBHOOK_SECRET: 'my-secret' });
+    expect(withSecret.webhookSecret).toBe('my-secret');
+
+    const withoutSecret = loadConfig(FULL_ENV);
+    expect(withoutSecret.webhookSecret).toBeUndefined();
+  });
+
+  it('reads WEBHOOK_PORT and defaults to 3000', () => {
+    const withPort = loadConfig({ ...FULL_ENV, WEBHOOK_PORT: '4567' });
+    expect(withPort.webhookPort).toBe(4567);
+
+    const withDefault = loadConfig(FULL_ENV);
+    expect(withDefault.webhookPort).toBe(3000);
+  });
+
+  it('trims whitespace from WEBHOOK_SECRET', () => {
+    const config = loadConfig({ ...FULL_ENV, WEBHOOK_SECRET: '  trimmed  ' });
+    expect(config.webhookSecret).toBe('trimmed');
   });
 });

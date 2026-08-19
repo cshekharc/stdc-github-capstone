@@ -13,5 +13,6 @@ export declare class RunStateStore {
     getRun(id: string): RunRecord | undefined;
     updateRunStatus(id: string, status: RunStatus, data?: Record<string, unknown>): RunRecord;
     listRunsByStatus(status: RunStatus): RunRecord[];
+    getLastCompletedRun(): RunRecord | undefined;
     close(): void;
 }

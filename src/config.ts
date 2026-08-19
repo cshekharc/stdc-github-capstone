@@ -11,6 +11,8 @@ export interface AppConfig {
   targetPageId: string;
   dbPath: string;
   factHistoryPath: string;
+  webhookSecret?: string;
+  webhookPort: number;
 }
 
 export class ConfigError extends Error {
@@ -48,6 +50,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     targetPageId: (env.TARGET_PAGE_ID as string).trim(),
     dbPath: env.DB_PATH?.trim() || './data/runs.sqlite',
     factHistoryPath: env.FACT_HISTORY_PATH?.trim() || './data/fact-history.sqlite',
+    webhookSecret: env.WEBHOOK_SECRET?.trim() || undefined,
+    webhookPort: parseInt(env.WEBHOOK_PORT?.trim() || '3000', 10),
   };
 }
 

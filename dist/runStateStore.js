@@ -42,6 +42,10 @@ class RunStateStore {
         const rows = this.db.all('SELECT * FROM runs WHERE status = ? ORDER BY created_at', [status]);
         return rows.map(rowToRunRecord);
     }
+    getLastCompletedRun() {
+        const row = this.db.get('SELECT * FROM runs WHERE status = ? ORDER BY updated_at DESC LIMIT 1', ['completed']);
+        return row ? rowToRunRecord(row) : undefined;
+    }
     close() {
         this.db.close();
     }
