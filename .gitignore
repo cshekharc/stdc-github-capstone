@@ -14,3 +14,4 @@ playwright-report/
 # OS artifacts
 .DS_Store
 Thumbs.db
+docs/codemie
