@@ -1,13 +1,13 @@
 # Implementation Plan: Automated Documentation Sync Pipeline
 
 **Phase:** 4 — Implementation Plan
-**Date:** 2026-08-20
+**Date:** 2026-08-24
 **Status:** Draft — awaiting human approval before implementation begins
 
 Source artifacts:
 - `docs/requirements.md` (Phase 1, approved)
 - `docs/architecture.md` (Phase 2, revised and approved with conditions)
-- `docs/design-review.md` (Phase 3, APPROVED WITH CONDITIONS 2026-08-20)
+- `docs/design-review.md` (Phase 3, APPROVED WITH CONDITIONS 2026-08-24)
 
 ---
 
@@ -19,7 +19,7 @@ its condition is met.
 
 | Condition | Trigger | Required Before |
 |---|---|---|
-| **W-1** | Confluence draft-API version semantics must be verified against the target Confluence Cloud instance; rollback undo closure must use the correct version number or a dedicated discard-draft call; A-7 in `docs/architecture.md` must be updated with verified behavior | Merging any PR that touches `ConfluencePublisher` (T-11) |
+| **W-1** | Confluence draft-API version semantics must be verified against the target Confluence Cloud instance; rollback undo closure must use the correct version number (specifically: the rollback PUT must send the original published version `N` — not `N+1` — when `status: "draft"` creates a separate draft revision, because sending `N+1` on a draft that did not increment the published version counter will result in HTTP 409 Conflict; alternatively, the rollback must use a DELETE on the draft version if a dedicated discard-draft endpoint is available); or if the draft API is unavailable, fall back to the file-patch approach (Option B); A-7 in `docs/architecture.md` must be updated with verified behavior | Merging any PR that touches `ConfluencePublisher` (T-11) |
 | **W-2** | `ConfluencePublish` must cross-reference each parsed page ID from the `doc-sync-meta` block against the configured allowlist (`docs/confluence-map.json` / `CONFLUENCE_PAGE_ID`) before issuing any PUT; IDs not on the allowlist must be logged and skipped | Merging any PR that touches `ConfluencePublish` (T-14) |
 | **R-4** | A real Confluence page storage-format fixture must be checked into `test/fixtures/confluence/` and the heading-extraction unit test must pass against it | Before the implementation phase closes (latest: before T-18 E2E tests merge) |
 
@@ -28,6 +28,11 @@ its condition is met.
 ## Dependency Graph Summary
 
 ```
+T-00 (architecture patch — design-review findings)
+  ├─ T-08 (DocLocator Markdown)    ← also needs T-01, T-02
+  ├─ T-11 (ConfluencePublisher)    ← also needs T-03, T-04, T-10 [W-1]
+  └─ T-12 (GitPublisher)           ← also needs T-03, T-04, T-06, T-08
+
 T-01 (scaffolding)
   └─ T-02 (types)
        ├─ T-03 (redactSecrets)
@@ -35,14 +40,14 @@ T-01 (scaffolding)
        ├─ T-05 (DriftComparator)
        ├─ T-06 (SectionRegenerator)
        ├─ T-07 (DriftDetector)
-       └─ T-08 (DocLocator Markdown)
+       └─ T-08 (DocLocator Markdown)  ← also needs T-00
             └─ T-10 (DocLocator Confluence) ← also needs T-09
-                 └─ T-11 (ConfluencePublisher) ← also needs T-03, T-04 [W-1]
+                 └─ T-11 (ConfluencePublisher) ← also needs T-03, T-04, T-00 [W-1]
                       └─ T-13 (TriggerValidator) ← also needs T-03, T-04
                            └─ T-15 (PipelineOrchestrator) ← needs all modules
                                 └─ T-16 (doc-sync.yml)
 T-09 (Confluence fixture) [BLOCKED]
-T-12 (GitPublisher) ← needs T-03, T-04, T-06, T-08
+T-12 (GitPublisher) ← needs T-00, T-03, T-04, T-06, T-08
      └─ T-15 (also needs T-12)
 T-14 (ConfluencePublish) ← needs T-11 [W-2]
      └─ T-17 (doc-sync-publish.yml)
@@ -52,6 +57,114 @@ T-18 (E2E tests) ← needs T-15, T-14, T-16, T-17
 ---
 
 ## Task List
+
+---
+
+### T-00 — Architecture patch for design-review findings
+
+**Depends on:** none
+
+**Purpose:** Three High-severity findings (R-01, R-02/R-03, R-04) from the
+2026-08-24 design review identified architectural omissions and confirmed
+implementation defects in `docs/architecture.md`. This task resolves all three
+omissions by updating the architecture document before any affected
+implementation task begins. T-08, T-11, and T-12 must not start until this
+task is human-approved.
+
+**Scope — document to modify:** `docs/architecture.md`
+
+**(1) R-01 — Scaffold target selection algorithm (Section 4 + Section 5 Step 8 + Section 9)**
+
+Add the following algorithm to the `DocLocator` row in the Section 4 component
+table (Responsibility column) and to Section 5 Step 8 (Content regeneration):
+
+> `resolveScaffoldTarget(sourceFilePath)` uses a three-step heuristic:
+> 1. If `docs/<basename>.md` exists (where `<basename>` is the TypeScript file
+>    name without the `.ts` extension), return that path.
+> 2. Else if `docs/<dirname>.md` exists (where `<dirname>` is the immediate
+>    parent directory name of the source file), return that path.
+> 3. Else return the value of `DOCS_DEFAULT_FILE` env var, or `docs/api.md`
+>    if unset.
+> A function for which all three steps fail (i.e., `DOCS_DEFAULT_FILE` resolves
+> to a non-existent path) is treated as `not-found` for scaffolding and listed
+> under Known Limitations.
+
+Also add `DOCS_DEFAULT_FILE` as a row in the Section 9 environment variable
+table (it is referenced in A-5 and the scaffold heuristic but is currently
+absent from the Section 9 credential and configuration inventory).
+
+**(2) R-02 / R-03 — Git rollback corrections (Section 8 rollback table + Section 5 Step 7)**
+
+Update the Section 8 "Per-Mutation Undo Operations" table:
+
+- **File-write undo (pre-existing file):** change the undo for
+  `writeFile(docs/foo.md, newContent)` from:
+  > `git checkout HEAD -- docs/foo.md`
+  to:
+  > `fs.writeFile(docs/foo.md, capturedOriginalContent)` — original content
+  > captured via `fs.readFile` at registration time, immune to HEAD state changes.
+  
+  Rationale: after `commitAndPush` executes, `HEAD` on the sync branch points
+  to the new commit; `git checkout HEAD -- <file>` restores the committed new
+  content, making the undo a no-op for any failure that occurs after the commit
+  step. Capturing the raw bytes at registration time is the correct approach.
+
+- **Branch-create undo:** change the undo for
+  `git checkout -b docs/sync-<ts>` from:
+  > `git branch -D docs/sync-<ts>`
+  to:
+  > `git checkout main && git branch -D docs/sync-<ts>`
+  
+  Rationale: after `git checkout -b` the process is on the sync branch; running
+  `git branch -D` on the currently-checked-out branch always fails with
+  "Cannot delete the branch you are currently on." `RollbackManager` catches
+  this failure and continues, leaving the local branch undeleted.
+
+Update Section 5 Step 7 (Sync branch creation) to document the corrected
+branch-create undo sequence: `git checkout main` followed by
+`git branch -D docs/sync-<ts>`.
+
+Also update the Mermaid diagram annotation on the `RM → FS` edge from
+`git checkout HEAD -- file` to `fs.writeFile(capturedOriginalContent)`.
+
+**(3) R-04 — Confluence draft version semantics (A-7 + Section 8 rollback table)**
+
+Update Assumption A-7 and the Confluence rollback row in the Section 8 table
+to clarify the version number constraint:
+
+> The rollback PUT must send version number `N` (the original published version)
+> with `status: "current"` if `PUT status: "draft"` creates a separate
+> unpublished revision that does not advance the published version counter.
+> If the draft API instead increments the published version counter, the
+> rollback must send `N+1` with `status: "current"`. Sending the wrong version
+> number results in HTTP 409 Conflict, causing the rollback to silently fail
+> and leave the draft in place. If a dedicated "discard draft" DELETE endpoint
+> is available on the target instance, it must be preferred over a version-based
+> PUT. If the draft API is confirmed unavailable (Option B fallback), design the
+> file-based fallback fully in A-7 and Sections 5 and 8 before T-11 implementation
+> begins.
+
+**Acceptance criteria (definition of done):**
+- `docs/architecture.md` Section 4 `DocLocator` row describes the three-step
+  `resolveScaffoldTarget` heuristic (step 1: basename, step 2: dirname, step 3:
+  `DOCS_DEFAULT_FILE` / `docs/api.md`)
+- `docs/architecture.md` Section 5 Step 8 references the same three-step heuristic
+  for `added` functions
+- `docs/architecture.md` Section 9 contains a `DOCS_DEFAULT_FILE` row in the
+  environment variable / configuration table
+- `docs/architecture.md` Section 8 rollback table shows `fs.writeFile(capturedOriginalContent)`
+  (not `git checkout HEAD`) for the pre-existing file undo
+- `docs/architecture.md` Section 8 rollback table shows `git checkout main &&
+  git branch -D docs/sync-<ts>` for the branch-create undo
+- `docs/architecture.md` Section 5 Step 7 documents the `git checkout main`
+  step in the branch-delete rollback sequence
+- `docs/architecture.md` A-7 documents the version number constraint (N vs N+1,
+  409 Conflict risk, and DELETE preference) for the Confluence draft rollback
+- Human approval of the updated `docs/architecture.md` is recorded before T-08,
+  T-11, or T-12 implementation work begins
+
+**Approval conditions to satisfy:** none (this task IS the resolution of R-01,
+R-02, R-03, and R-04 at the architecture layer)
 
 ---
 
@@ -241,7 +354,7 @@ T-18 (E2E tests) ← needs T-15, T-14, T-16, T-17
 
 ### T-08 — DocLocator — Markdown path
 
-**Depends on:** T-01, T-02
+**Depends on:** T-00, T-01, T-02
 
 **Scope — files to create:**
 - `src/doc-locator/index.ts` — Markdown path only (Confluence path added in T-10);
@@ -250,9 +363,14 @@ T-18 (E2E tests) ← needs T-15, T-14, T-16, T-17
   heading nodes whose text value exactly equals `functionName`, returns `DocSection`
   with `markdownFilePath`, `sectionStartOffset`, `sectionEndOffset`, and
   `sectionContent`; returns `DocSection` with `target: 'not-found'` when no match
-  found; no serialization of file content (F-3); scaffolding target heuristic from
-  architecture §5.4 (src/\<dir>/\<base>.ts → docs/\<base>.md, fallback to
-  `DOCS_DEFAULT_FILE`) implemented in this task
+  found; no serialization of file content (F-3); scaffolding target heuristic
+  implemented as `resolveScaffoldTarget(sourceFilePath)` using the three-step
+  algorithm now specified in `docs/architecture.md` Section 4 and Section 5 Step 8
+  (T-00 must be approved before this task begins):
+  1. If `docs/<basename>.md` exists, return that path.
+  2. Else if `docs/<dirname>.md` exists, return that path.
+  3. Else return `DOCS_DEFAULT_FILE` env var value, or `docs/api.md` if unset.
+  A function for which all three steps fail is treated as `not-found`.
 - `test/unit/doc-locator-markdown.test.ts`
 - `test/fixtures/docs/` — fixture Markdown files with known headings and offsets
 
@@ -261,8 +379,12 @@ T-18 (E2E tests) ← needs T-15, T-14, T-16, T-17
   that matches an `##`-level heading in a fixture `.md` file
 - Returns `target: 'not-found'` for a function name with no matching heading
 - Searches across multiple `docs/*.md` files and returns the first match
-- Scaffolding heuristic resolves target file: `src/foo/bar.ts` → `docs/bar.md`;
-  falls back to `DOCS_DEFAULT_FILE` when neither derived path exists
+- Scaffolding heuristic step 1: `src/foo/bar.ts` → `docs/bar.md` when `docs/bar.md`
+  exists in the fixture tree
+- Scaffolding heuristic step 2: `src/foo/bar.ts` → `docs/foo.md` when `docs/bar.md`
+  does not exist but `docs/foo.md` does
+- Scaffolding heuristic step 3: falls back to `DOCS_DEFAULT_FILE` (or `docs/api.md`)
+  when neither derived path exists
 - `npm test` passes
 
 **Approval conditions to satisfy:** none
@@ -340,17 +462,22 @@ there passes. This PR must not merge until the fixture-based test is included an
 
 ### T-11 — ConfluencePublisher
 
-**Depends on:** T-03, T-04, T-10
+**Depends on:** T-00, T-03, T-04, T-10
 
 **BLOCKED before merging (W-1):**
 Before this PR may be merged, the implementer must verify empirically against the
 target Confluence Cloud instance whether (a) a `PUT status: "draft"` increments the
 published version number or creates a separate unpublished revision, and (b) what
 version number the rollback `PUT` must send to successfully discard the draft without
-a 409 Conflict. The verified behavior must be recorded in assumption A-7 in
-`docs/architecture.md` and the rollback undo closure in this module must reflect it.
-If the draft API is unavailable, fall back to the file-patch approach (Option A from
-design review F-1) and update the rollback accordingly.
+HTTP 409 Conflict. Specifically: if `status: "draft"` creates a separate draft revision
+that does not advance the published version counter, the rollback PUT must send the
+original published version `N` (not `N+1`); if the draft API increments the published
+version counter, the rollback must send `N+1`; if a dedicated "discard draft" DELETE
+endpoint is available, it must be used in preference to either version-based PUT. The
+verified behavior must be recorded in assumption A-7 in `docs/architecture.md` (patched
+in T-00 with the unverified clarification; finalized here with empirical results) and the
+rollback undo closure in this module must reflect it. If the draft API is unavailable,
+fall back to the file-patch approach (Option B) and update A-7 and the rollback accordingly.
 
 **Scope — files to create:**
 - `src/confluence-publisher/index.ts` — exports `ConfluencePublisher` class with:
@@ -361,7 +488,8 @@ design review F-1) and update the rollback accordingly.
     invariant, F-6); PUT body has `status: "draft"`, `version.number: currentVersion + 1`;
     published page remains unchanged during review (F-1)
   - `revertToPublished(pageId: string, originalBody: string, rollbackVersion: number): Promise<void>`
-    — PUT with `status: "current"` and the version number determined in W-1 verification
+    — PUT with `status: "current"` and the version number determined per W-1 verification
+    (either original `N`, `N+1`, or a DELETE call, as established by empirical testing)
   - `CONFLUENCE_API_TOKEN` read from env, applied via axios interceptor, never logged (NFR-2)
   - All exported members carry JSDoc (NFR-4)
 - `test/unit/confluence-publisher.test.ts`
@@ -370,7 +498,12 @@ design review F-1) and update the rollback accordingly.
 - `writeDraft` PUT body always contains `status: "draft"` (never `"current"`)
 - `RollbackManager.register()` is called before the axios PUT call in `writeDraft`
   (verifiable by asserting undo is registered even when PUT throws synchronously)
-- Rollback undo uses the version number verified per W-1 (not blindly `currentVersion`)
+- Rollback undo uses the version number or DELETE call verified per W-1; the test
+  asserts the specific version value (or DELETE endpoint) matches the empirically
+  confirmed behavior recorded in A-7 — NOT a blind `currentVersion` or `currentVersion + 1`
+- A test explicitly verifies that sending the wrong version to a mocked 409 Conflict
+  response causes the rollback to surface an error rather than silently succeed,
+  demonstrating that the chosen version number is intentional and not coincidental
 - `CONFLUENCE_API_TOKEN` does not appear in any string written to stdout
   (redactSecrets applied to all log output in this module)
 - `npm test` passes
@@ -381,19 +514,26 @@ design review F-1) and update the rollback accordingly.
 
 ### T-12 — GitPublisher
 
-**Depends on:** T-03, T-04, T-06, T-08
+**Depends on:** T-00, T-03, T-04, T-06, T-08
 
 **Scope — files to create:**
 - `src/git-publisher/index.ts` — exports `GitPublisher` class with:
   - `createSyncBranch(timestamp: string, rollback: RollbackManager): Promise<void>`
     — registers branch-deletion undo BEFORE `git checkout -b docs/sync-<timestamp>`;
-    also registers remote-branch-deletion undo before push (F-6)
+    the branch-deletion undo must execute `git checkout main` BEFORE `git branch -D
+    docs/sync-<ts>` to avoid "Cannot delete the branch you are currently on" when
+    rollback fires while the process is on the sync branch; also registers
+    remote-branch-deletion undo before push (F-6)
   - `writeDocFile(filePath: string, content: string, rollback: RollbackManager): Promise<void>`
-    — registers `git checkout HEAD -- <file>` undo BEFORE writing the file; per-file
-    in a loop, not batched (F-6, F-8)
+    — captures original file content via `fs.readFile` at registration time; registers
+    `fs.writeFile(filePath, capturedOriginalContent)` undo BEFORE writing the new
+    content; the undo does NOT use `git checkout HEAD -- <file>` (which becomes a
+    no-op after the commit step because HEAD points to the new content); per-file in
+    a loop, not batched (F-6, F-8)
   - `createDefaultDocFile(filePath: string, rollback: RollbackManager): Promise<void>`
     — checks `fs.existsSync` first; registers `fs.unlink` undo BEFORE creating the
-    file if it was absent (F-8)
+    file if it was absent (F-8); the `fs.unlink` undo path applies only to
+    newly-created files; existing-file edits use the `fs.writeFile` undo path above
   - `commitAndPush(affectedFunctions: string[], triggerSha: string): Promise<void>`
     — `git add docs/`, commit with `docs: sync documentation for <fns>` message,
     push to origin
@@ -402,13 +542,25 @@ design review F-1) and update the rollback accordingly.
     Known Limitations, `<!-- doc-sync-meta: ... -->` block; no `reviewers` field (FR-6);
     applies `GITHUB_REQUEST_TIMEOUT_MS` (default 30 000 ms)
   - All exported members carry JSDoc (NFR-4)
-- `test/unit/git-publisher.test.ts` — mocks `simple-git` and `@octokit/rest`
+- `test/unit/git-publisher.test.ts` — mocks `simple-git`, `fs/promises`, and
+  `@octokit/rest`
 
 **Acceptance criteria:**
 - Branch name matches `docs/sync-<UTC-ISO-timestamp>` (e.g., `docs/sync-20260820T143000Z`)
 - `RollbackManager.register()` is called before each of: branch creation, push,
   every individual file write, new-file creation (verifiable by asserting undo count
   equals mutation count in a spy-based test)
+- **File-write undo correctness:** when `writeDocFile` is called and rollback is
+  triggered, the undo writes back the original file content captured at registration
+  time via `fs.writeFile` — NOT via `git checkout HEAD`; verified by a test that
+  (1) reads a known original content string, (2) calls `writeDocFile` with new content,
+  (3) simulates a post-commit failure, (4) triggers rollback, and (5) asserts the file
+  content matches the original string; the mock for `simple-git` must NOT receive a
+  `checkout ['HEAD', '--', filePath]` call during rollback
+- **Branch-delete undo correctness:** when `createSyncBranch` rollback fires, the
+  mock call sequence shows `git checkout main` (or equivalent `simple-git` checkout
+  call targeting `main`) executed before `git branch -D docs/sync-<ts>`; verified by
+  asserting the ordered call sequence on the `simple-git` mock
 - PR description includes `Triggered-by: <sha>` (NFR-6), function lists, Known
   Limitations section, and well-formed `<!-- doc-sync-meta: {...} -->` block
 - No `reviewers` field present in the Octokit PR creation call payload
@@ -621,6 +773,7 @@ the implementation phase)
 
 | Task | Title | Depends On | Blocked Until | W/R Condition |
 |---|---|---|---|---|
+| T-00 | Architecture patch — design-review findings | — | — | — |
 | T-01 | Project scaffolding and toolchain | — | — | — |
 | T-02 | Shared type definitions | T-01 | — | — |
 | T-03 | redactSecrets utility | T-01, T-02 | — | — |
@@ -628,11 +781,11 @@ the implementation phase)
 | T-05 | DriftComparator | T-01, T-02 | — | — |
 | T-06 | SectionRegenerator | T-01, T-02 | — | — |
 | T-07 | DriftDetector | T-01, T-02 | — | — |
-| T-08 | DocLocator — Markdown path | T-01, T-02 | — | — |
+| T-08 | DocLocator — Markdown path | **T-00**, T-01, T-02 | T-00 approved | — |
 | T-09 | Confluence storage-format fixture | T-01 | **BLOCKED: real Confluence credentials** | R-4 |
 | T-10 | DocLocator — Confluence path | T-08, T-09 | T-09 fixture exists and fixture test passes | R-4 |
-| T-11 | ConfluencePublisher | T-03, T-04, T-10 | — | **W-1 before merge** |
-| T-12 | GitPublisher | T-03, T-04, T-06, T-08 | — | — |
+| T-11 | ConfluencePublisher | **T-00**, T-03, T-04, T-10 | T-00 approved | **W-1 before merge** |
+| T-12 | GitPublisher | **T-00**, T-03, T-04, T-06, T-08 | T-00 approved | — |
 | T-13 | TriggerValidator | T-03, T-04, T-11 | — | — |
 | T-14 | ConfluencePublish (Workflow 2) | T-11, T-03 | — | **W-2 before merge** |
 | T-15 | PipelineOrchestrator | T-03–T-08, T-10–T-13 | — | — |
@@ -643,6 +796,10 @@ the implementation phase)
 ---
 
 ## Explicitly Blocked Tasks
+
+**T-00** must be completed and human-approved before T-08, T-11, and T-12 may
+begin. T-00 is not blocked on any external dependency — it requires only the
+approved `docs/design-review.md` (Phase 3, 2026-08-24) as its source.
 
 **T-09** is blocked on a hard external dependency: real Confluence Cloud API
 credentials and a real target page must be accessible to export the storage-format

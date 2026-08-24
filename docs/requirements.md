@@ -36,10 +36,23 @@ FR-3. For each function identified under FR-2(a), the system shall locate the
       that exactly matches the function name (e.g., the heading `## myFunction`
       for a function named `myFunction`) within `docs/*.md` files and within
       Confluence pages accessible via the configured Confluence MCP server.
+      The documentation section shall be defined as the contiguous block of
+      content that begins at that matching heading line and ends immediately
+      before the next Markdown heading of equal or lesser depth, or at the
+      end of the file/page if no subsequent heading of equal or lesser depth
+      exists.
 
-FR-4. The system shall compare the located documentation section's content
-      against the updated function signature and doc-comment and mark the
-      section as stale when a discrepancy is found.
+FR-4. The system shall compare only the content of the located section (as
+      bounded in FR-3) against the current state of the function in source;
+      it shall not read or evaluate any content in the same file or page
+      that lies outside that section's boundaries.
+      The section shall be marked stale if either of the following is true:
+      (a) the function signature present in the section's code block does
+          not exactly match the current function signature in `src/`, or
+      (b) the prose body of the section does not accurately reflect the
+          current JSDoc doc-comment in `src/`.
+      A discrepancy in (a) alone, (b) alone, or both together is each
+      independently sufficient to mark the section stale.
 
 FR-5. The system shall regenerate the content of each stale documentation
       section directly from the updated TypeScript source code (signature +
@@ -81,6 +94,18 @@ FR-11. For each newly added exported function (FR-2(b)), the system shall
        (a) a Markdown heading that exactly matches the function name,
        (b) the function signature as a TypeScript fenced code block, and
        (c) the full JSDoc comment as body text.
+
+FR-12. After completing all section comparisons under FR-4, the system shall
+       produce a structured staleness summary containing one entry per
+       function processed under FR-2(a). Each entry shall record:
+       (a) the function name,
+       (b) a staleness status of `stale` or `current`, and
+       (c) for functions whose status is `stale`, a discrepancy type of
+           `signature-drift`, `doc-comment-drift`, or `both`.
+       The staleness summary shall be the sole input consumed by the
+       regeneration step (FR-5); FR-5 shall not re-read documentation
+       files or re-parse source files to determine which sections require
+       regeneration.
 
 ---
 
@@ -170,8 +195,16 @@ Given a modified exported function has been identified as a drift-detection
   candidate,
 When the system scans `docs/*.md` files and accessible Confluence pages,
 Then it shall locate the section whose heading exactly matches the function
-  name (e.g., `## myFunction`) and mark it stale when its content does not
-  reflect the updated signature and doc-comment,
+  name (e.g., `## myFunction`), treating the section as the content from
+  that heading through — but not including — the next heading of equal or
+  lesser depth (or end of file/page),
+And it shall compare only that bounded section's content against the
+  current source; no content outside the section's boundaries shall be
+  read as part of the comparison,
+And it shall mark the section stale if the section's code block does not
+  exactly match the current function signature, or if the section's prose
+  body does not accurately reflect the current JSDoc doc-comment (either
+  condition alone is sufficient),
 Or record the function as `Not Found` when no matching heading exists in
   either target.
 
@@ -235,3 +268,16 @@ Then a skeleton documentation section shall have been created containing:
   (b) the function signature as a TypeScript fenced code block, and
   (c) the full JSDoc comment as body text,
 And this new section shall be included in the consolidated doc-sync PR.
+
+**AC-10** (covers FR-12)
+Given the system has completed staleness comparisons for all functions
+  identified under FR-2(a),
+When the comparison step finishes,
+Then the system shall emit a structured staleness summary in which each
+  entry contains:
+  (a) the function name,
+  (b) a status of `stale` or `current`, and
+  (c) for stale entries, a discrepancy type of `signature-drift`,
+      `doc-comment-drift`, or `both`,
+And the regeneration step (FR-5) shall consume that summary directly
+  without re-reading documentation files or re-parsing source files.

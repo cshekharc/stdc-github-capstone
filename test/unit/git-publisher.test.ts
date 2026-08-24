@@ -42,6 +42,9 @@ const mockPullsCreate = vi.hoisted(() =>
   }),
 );
 
+/** fs/promises.readFile mock — returns Buffer by default. */
+const mockReadFile = vi.hoisted(() => vi.fn<[string], Promise<Buffer>>().mockResolvedValue(Buffer.from('')));
+
 /** fs/promises.writeFile mock. */
 const mockWriteFile = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 
@@ -66,6 +69,7 @@ vi.mock('@octokit/rest', () => ({
 }));
 
 vi.mock('fs/promises', () => ({
+  readFile: mockReadFile,
   writeFile: mockWriteFile,
   unlink: mockUnlink,
 }));
@@ -129,6 +133,7 @@ beforeEach(() => {
   });
 
   // Reset fs mocks
+  mockReadFile.mockReset().mockResolvedValue(Buffer.from(''));
   mockWriteFile.mockReset().mockResolvedValue(undefined);
   mockUnlink.mockReset().mockResolvedValue(undefined);
   mockExistsSync.mockReset().mockReturnValue(false);
@@ -220,7 +225,10 @@ describe('createSyncBranch — register-before-mutate invariant', () => {
 // ---------------------------------------------------------------------------
 
 describe('createSyncBranch — undo closures', () => {
-  it('local undo calls git.deleteLocalBranch with force=true', async () => {
+  it('local undo calls git.checkout("main") BEFORE git.deleteLocalBranch — R-03 fix', async () => {
+    // R-03: after `git checkout -b`, the process is on the sync branch.
+    // `git branch -D` on the currently-checked-out branch always fails.
+    // The undo must checkout main first, then delete the branch.
     const rollback = new RollbackManager();
     const capturedUndos: Array<() => Promise<void>> = [];
 
@@ -232,13 +240,23 @@ describe('createSyncBranch — undo closures', () => {
 
     // First undo is the local branch deletion
     expect(capturedUndos).toHaveLength(2);
-    mockGit.deleteLocalBranch.mockReset().mockResolvedValue(undefined);
+
+    const callOrder: string[] = [];
+    mockGit.checkout.mockReset().mockImplementation((arg: unknown) => {
+      callOrder.push(`checkout:${String(arg)}`);
+      return Promise.resolve(undefined);
+    });
+    mockGit.deleteLocalBranch.mockReset().mockImplementation((name: string) => {
+      callOrder.push(`deleteLocalBranch:${name}`);
+      return Promise.resolve(undefined);
+    });
+
     await capturedUndos[0]();
 
-    expect(mockGit.deleteLocalBranch).toHaveBeenCalledWith(
-      'docs/sync-20260820T143000Z',
-      true,
-    );
+    // git checkout main must run BEFORE git branch -D (not just git branch -D alone)
+    expect(callOrder).toHaveLength(2);
+    expect(callOrder[0]).toBe('checkout:main');
+    expect(callOrder[1]).toBe('deleteLocalBranch:docs/sync-20260820T143000Z');
   });
 
   it('remote undo calls git.push with --delete flag', async () => {
@@ -311,7 +329,13 @@ describe('writeDocFile — register-before-mutate invariant', () => {
 // ---------------------------------------------------------------------------
 
 describe('writeDocFile — undo closure', () => {
-  it('undo calls git.checkout with ["HEAD", "--", filePath]', async () => {
+  it('undo restores original content via fs.writeFile — NOT git checkout HEAD (R-02 fix)', async () => {
+    // R-02: after commitAndPush(), HEAD points to the new content.
+    // `git checkout HEAD -- file` would restore the NEW committed content —
+    // a no-op. The correct undo captures original bytes at registration time.
+    const originalContent = Buffer.from('original file content before edit');
+    mockReadFile.mockResolvedValue(originalContent);
+
     const rollback = new RollbackManager();
     let capturedUndo: (() => Promise<void>) | undefined;
 
@@ -319,16 +343,46 @@ describe('writeDocFile — undo closure', () => {
       capturedUndo = entry.undo;
     });
 
-    await publisher.writeDocFile('/docs/utils.md', 'content', rollback);
+    await publisher.writeDocFile('/docs/utils.md', 'new content', rollback);
 
     expect(capturedUndo).toBeDefined();
+    mockWriteFile.mockReset().mockResolvedValue(undefined);
     mockGit.checkout.mockReset().mockResolvedValue(undefined);
     await capturedUndo!();
 
-    expect(mockGit.checkout).toHaveBeenCalledWith(['HEAD', '--', '/docs/utils.md']);
+    // Must restore the captured original bytes via writeFile
+    expect(mockWriteFile).toHaveBeenCalledWith('/docs/utils.md', originalContent);
+    // Must NOT call git.checkout(['HEAD', '--', filePath]) during rollback
+    expect(mockGit.checkout).not.toHaveBeenCalledWith(['HEAD', '--', '/docs/utils.md']);
+  });
+
+  it('undo calls fs.unlink for a newly-created file (no prior content, R-02 fix)', async () => {
+    // When the file does not exist at registration time (ENOENT), the undo must
+    // delete the newly-created file rather than trying to write back empty bytes.
+    const enoentError = Object.assign(new Error('ENOENT: no such file or directory'), {
+      code: 'ENOENT',
+    });
+    mockReadFile.mockRejectedValue(enoentError);
+
+    const rollback = new RollbackManager();
+    let capturedUndo: (() => Promise<void>) | undefined;
+
+    vi.spyOn(rollback, 'register').mockImplementation(entry => {
+      capturedUndo = entry.undo;
+    });
+
+    await publisher.writeDocFile('/docs/new-file.md', 'brand new content', rollback);
+
+    expect(capturedUndo).toBeDefined();
+    mockUnlink.mockReset().mockResolvedValue(undefined);
+    await capturedUndo!();
+
+    expect(mockUnlink).toHaveBeenCalledWith('/docs/new-file.md');
   });
 
   it('undo description references the file path', async () => {
+    mockReadFile.mockResolvedValue(Buffer.from('original'));
+
     const rollback = new RollbackManager();
     let capturedDescription = '';
 
@@ -796,17 +850,23 @@ describe('full pipeline sequence', () => {
     });
 
     await publisher.createSyncBranch('20260820T143000Z', rollback);
+
+    // Provide known original content so the writeDocFile undo captures it
+    mockReadFile.mockResolvedValue(Buffer.from('original docs content'));
     await publisher.writeDocFile('docs/api.md', 'content', rollback);
 
     mockGit.deleteLocalBranch.mockReset().mockResolvedValue(undefined);
     mockGit.push.mockReset().mockResolvedValue(undefined);
     mockGit.checkout.mockReset().mockResolvedValue(undefined);
+    mockWriteFile.mockReset().mockResolvedValue(undefined);
 
     await rollback.rollback();
 
     // Registrations order: local-branch, remote-branch, file-write
     // LIFO rollback order: file-write, remote-branch, local-branch
-    expect(undoOrder[0]).toMatch(/checkout HEAD.*docs\/api\.md/i);
+    // R-02 fix: file-write undo description must NOT say "checkout HEAD"
+    expect(undoOrder[0]).toContain('docs/api.md');
+    expect(undoOrder[0]).not.toMatch(/checkout HEAD/i);
     expect(undoOrder[1]).toMatch(/remote branch/i);
     expect(undoOrder[2]).toMatch(/local branch/i);
   });

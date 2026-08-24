@@ -22,6 +22,10 @@
           {
             "type": "command",
             "command": "bash .claude/hooks/format-ts.sh"
+          },
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/session-logger.sh"
           }
         ]
       }

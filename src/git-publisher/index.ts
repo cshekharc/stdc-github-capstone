@@ -21,7 +21,7 @@
 
 import { simpleGit, type SimpleGit } from 'simple-git';
 import { Octokit } from '@octokit/rest';
-import { writeFile, unlink } from 'fs/promises';
+import { readFile, writeFile, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import type { RollbackManager } from '../rollback-manager.js';
 import type { PipelineResult } from '../types.js';
@@ -92,6 +92,9 @@ export class GitPublisher {
    *
    * Registration sequence (register-then-mutate invariant, F-6):
    * 1. **Registers local branch-deletion undo** before `git checkout -b`.
+   *    The undo first checks out `main` (to leave the sync branch) then calls
+   *    `git branch -D` — prevents "cannot delete currently checked-out branch"
+   *    when rollback fires while the process is on the sync branch (R-03 fix).
    * 2. Creates the local branch via `git checkout -b docs/sync-<timestamp>`.
    * 3. **Registers remote branch-deletion undo** before any subsequent push
    *    operation (the undo is pre-registered here so that if a later push
@@ -106,9 +109,13 @@ export class GitPublisher {
     this.branchName = branchName;
 
     // 1. Register local branch-deletion undo BEFORE creating the branch (F-6).
+    // R-03 fix: must checkout main first — `git branch -D` on the currently
+    // checked-out branch always fails with "Cannot delete the branch you are
+    // currently on."
     rollback.register({
       description: `delete local branch ${branchName}`,
       undo: async () => {
+        await this.git.checkout('main');
         await this.git.deleteLocalBranch(branchName, true);
       },
     });
@@ -126,8 +133,18 @@ export class GitPublisher {
   }
 
   /**
-   * Writes `content` to `filePath`, pre-registering a `git checkout HEAD`
-   * undo so the file can be restored to its last committed state on rollback.
+   * Writes `content` to `filePath`, pre-registering an `fs.writeFile` undo
+   * that restores the original file content captured via `fs.readFile` at
+   * registration time (R-02 fix).
+   *
+   * Undo strategy (both closures are registered BEFORE the write):
+   * - **Pre-existing file**: original bytes are read into memory at registration
+   *   time; the undo closure calls `fs.writeFile(filePath, capturedBytes)` —
+   *   this is immune to HEAD pointer changes that occur after `commitAndPush`
+   *   (unlike the former `git checkout HEAD -- <file>` approach, which restores
+   *   the NEW committed content and is therefore a no-op post-commit).
+   * - **Newly-created file** (ENOENT at registration time): undo calls
+   *   `fs.unlink(filePath)` to remove the file, reverting the absent state.
    *
    * Register-then-mutate invariant (F-6): the undo closure is pushed onto the
    * rollback stack immediately before the file is written. Each file is
@@ -139,13 +156,32 @@ export class GitPublisher {
    * @param rollback - Shared rollback manager for this pipeline run.
    */
   async writeDocFile(filePath: string, content: string, rollback: RollbackManager): Promise<void> {
-    // Register git-restore undo BEFORE writing the file (F-6).
-    rollback.register({
-      description: `git checkout HEAD -- ${filePath}`,
-      undo: async () => {
-        await this.git.checkout(['HEAD', '--', filePath]);
-      },
-    });
+    // Capture original file content at registration time (R-02 fix, F-6).
+    // Must happen BEFORE pushing the undo so the closure captures pre-mutation
+    // state rather than reading it lazily during rollback.
+    let originalContent: Buffer | null = null;
+    try {
+      originalContent = await readFile(filePath);
+    } catch {
+      // File does not exist (ENOENT) — undo will delete the newly-created file.
+    }
+
+    if (originalContent !== null) {
+      const captured = originalContent; // closure-safe reference to captured bytes
+      rollback.register({
+        description: `restore ${filePath} with captured original content`,
+        undo: async () => {
+          await writeFile(filePath, captured);
+        },
+      });
+    } else {
+      rollback.register({
+        description: `delete newly written file ${filePath}`,
+        undo: async () => {
+          await unlink(filePath);
+        },
+      });
+    }
 
     await writeFile(filePath, content, 'utf-8');
   }
